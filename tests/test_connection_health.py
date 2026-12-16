@@ -26,6 +26,8 @@ from custom_components.survng.models import ServerStatus, SurvNGData
 def setup(tmp_path):
     hass = HomeAssistant(str(tmp_path))
     entry = SimpleNamespace(entry_id="test-entry", options={}, async_on_unload=Mock(), async_start_reauth=Mock())
+    # HA 2026.9 uses the conditional reauth method. Both paths must request reauth exactly once.
+    entry.async_start_reauth_if_available = entry.async_start_reauth
     client = SimpleNamespace(
         cameras=AsyncMock(return_value=[]), notification_settings=AsyncMock(return_value=({}, True)),
         recent_incidents=AsyncMock(return_value=()), server_status=AsyncMock(return_value=ServerStatus.unavailable({})),
