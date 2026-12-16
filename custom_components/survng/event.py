@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from typing import ClassVar
 
 from homeassistant.components.event import EventEntity
@@ -19,6 +20,9 @@ async def async_setup_entry(hass, entry: SurvNGConfigEntry, async_add_entities) 
     native = entry.runtime_data.incidents
     preferences = entry.runtime_data.notification_preferences
     entities: dict[str, SurvNGIncidentEvent] = {}
+    # Each blueprint can select different cameras, stages and classes. Keep the
+    # union for each pair so a class disappearing and returning stays quiet.
+    history: OrderedDict[str, dict[tuple[str, str], set[str]]] = OrderedDict()
 
     def factory(camera_id: str):
         entity = SurvNGIncidentEvent(coordinator, native, camera_id)
@@ -45,8 +49,26 @@ async def async_setup_entry(hass, entry: SurvNGConfigEntry, async_add_entities) 
         entity = entities.get(incident.camera_id)
         if entity:
             entity.emit(incident.state, payload)
-        if notify and payload["notifications_enabled"]:
+        if not payload["notifications_enabled"]:
+            native.delivery_counts["muted"] += 1
+            return
+        matches = history.setdefault(incident.incident_id, {})
+        history.move_to_end(incident.incident_id)
+        if len(history) > 512:
+            history.popitem(last=False)
+        image = payload.get("delivery") == "image"
+        if notify:
+            if not image:
+                payload["previous_matches"] = [
+                    {"camera_id": camera, "state": state, "classes": sorted(labels)}
+                    for (camera, state), labels in matches.items()
+                ]
             hass.bus.async_fire(EVENT_TYPE, incident_bus_event_data(payload))
+            native.delivery_counts["bus_image" if image else "bus_lifecycle"] += 1
+        else:
+            native.delivery_counts["baseline"] += 1
+        if not image:
+            matches.setdefault((incident.camera_id, incident.state), set()).update(incident.classes)
 
     unsubscribe_incidents = native.subscribe(publish_incident)
     for incident in native.incidents.values():

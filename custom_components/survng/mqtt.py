@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -60,32 +61,30 @@ class SurvNGMqttState:
             return True
         return bool(self.zones.get(key)) and self.zone_until.get(key, 0) > moment
 
-    def note_zone_occupancy(self, payload: object, now: float | None = None, *, live: bool = False) -> bool:
-        """Replace one camera's occupied zones from a snapshot.
+    def note_zone_occupancy(self, payload: object, now: float | None = None, *, live: bool = False) -> float | None:
+        """Replace one camera's occupied zones and return seconds left before expiry.
 
         Listed zones are on. Omitted zones are off. Every snapshot refreshes
         the fail-safe, including one whose occupied set did not change.
         MQTT topic holds are left untouched.
         """
         if not isinstance(payload, dict):
-            return False
+            return None
         camera_id = str(payload.get("camera_id") or "")
         zones = payload.get("zones")
         if not camera_id or not isinstance(zones, list):
-            return False
+            return None
         try:
             delay = float(payload.get("fail_safe_seconds") or 240)
         except (TypeError, ValueError):
             delay = 240.0
-        if delay <= 0:
+        if not math.isfinite(delay) or delay <= 0:
             delay = 240.0
         observed = _zone_observed_at(payload)
-        if (
-            not live
-            and observed is not None
-            and (datetime.now(UTC) - observed).total_seconds() > delay
-        ):
-            return False
+        if not live and observed is not None:
+            delay -= max(0.0, (datetime.now(UTC) - observed).total_seconds())
+            if delay <= 0:
+                return None
         listed: dict[tuple[str, str], tuple[str, ...]] = {}
         for item in zones:
             if not isinstance(item, dict):
@@ -103,7 +102,7 @@ class SurvNGMqttState:
         for key, classes in listed.items():
             self.occupancy_zones[key] = classes
             self.occupancy_until[key] = expiry
-        return True
+        return delay
 
     def update(self, topic: str, raw_payload: str, prefix: str = "survng") -> bool:
         try:

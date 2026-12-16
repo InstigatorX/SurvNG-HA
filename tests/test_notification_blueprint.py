@@ -44,3 +44,37 @@ def test_blueprint_schema_and_attachment_updates(tmp_path):
         assert condition.async_render({**variables, "trigger": trigger}) is False
         await hass.async_block_till_done()
     asyncio.run(run())
+
+
+def test_first_matching_lifecycle_alerts_even_after_other_classes_or_stages(tmp_path):
+    async def run():
+        hass = HomeAssistant(str(tmp_path))
+        raw = load_yaml(str(PATH))
+        template = Template(raw["actions"][0]["variables"]["notification_data"], hass)
+        condition = Template(raw["conditions"][0]["value_template"], hass)
+        car = {"camera_id": "gate", "state": "new", "classes": ["car"]}
+        person = {"camera_id": "gate", "state": "updated", "classes": ["person"]}
+
+        def sound(history, state="updated", delivery="lifecycle", cameras="gate",
+                  classes="person", stages=("new", "updated", "complete")):
+            incident = {**person, "state": state, "delivery": delivery, "notification_tag": "incident-41",
+                        "previous_matches": history}
+            variables = {"selected_cameras": cameras, "selected_classes": classes, "selected_states": list(stages),
+                         "incident": incident, "destination": "/lovelace", "trigger": {"event": {"data": incident}}}
+            if not condition.async_render(variables):
+                return None
+            return template.async_render(variables)["push"]["sound"]
+
+        assert sound([car]) == "default"
+        assert sound([], state="complete") == "default"
+        assert sound([person, car], state="complete") == "none"
+        assert sound([car], classes="person,car") == "none"
+        assert sound([car], classes="") == "none"
+        assert sound([person], state="complete", stages=["complete"]) == "default"
+        assert sound([{**person, "camera_id": "porch"}]) == "default"
+        assert sound([], delivery="image") == "none"
+        assert sound([], stages=["new"]) is None
+        assert sound([], classes="car") is None
+        assert sound([], cameras="porch") is None
+        await hass.async_block_till_done()
+    asyncio.run(run())

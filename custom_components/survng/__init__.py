@@ -49,7 +49,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: SurvNGConfigEntry) -> bo
     except SurvNGError as error:
         raise ConfigEntryNotReady("Unable to migrate zone notification preferences") from error
     entry.runtime_data = SurvNGRuntimeData(
-        client, coordinator, mqtt_state, [], NativeIncidents(hass, entry, client), notification_preferences,
+        client, coordinator, mqtt_state, [],
+        NativeIncidents(hass, entry, client, connection=coordinator.connection), notification_preferences,
     )
     update_legacy_discovery_issue(hass, entry, coordinator.data.server.mqtt)
     entry.runtime_data.mqtt_unsubscribers.extend(

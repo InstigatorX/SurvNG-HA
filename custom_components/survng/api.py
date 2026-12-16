@@ -36,6 +36,18 @@ class SurvNGConnectionError(SurvNGError):
     """The server could not be reached."""
 
 
+class SurvNGStreamEnded(SurvNGConnectionError):
+    """The native SSE response ended without a transport exception."""
+
+
+class SurvNGHTTPError(SurvNGError):
+    """HTTP failure with a safe status code for diagnostics."""
+
+    def __init__(self, status: int) -> None:
+        self.status = status
+        super().__init__(f"SurvNG returned HTTP {status}")
+
+
 class SurvNGTLSError(SurvNGConnectionError):
     """TLS certificate validation failed while connecting to the server."""
 
@@ -93,7 +105,7 @@ class SurvNGApiClient:
         if response.status >= 400:
             status = response.status
             response.release()
-            raise SurvNGError(f"SurvNG returned HTTP {status}")
+            raise SurvNGHTTPError(status)
         return response
 
     async def _json(self, method: str, path: str, **kwargs: Any) -> Any:
@@ -101,6 +113,8 @@ class SurvNGApiClient:
         try:
             body = await self._read_bounded(response, MAX_JSON_BYTES)
             return json.loads(body)
+        except (ClientError, TimeoutError) as error:
+            raise SurvNGConnectionError("SurvNG response interrupted") from error
         except (ValueError, UnicodeDecodeError) as error:
             raise SurvNGPayloadError("SurvNG returned malformed JSON") from error
         finally:

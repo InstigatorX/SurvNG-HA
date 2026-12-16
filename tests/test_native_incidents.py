@@ -196,7 +196,7 @@ def test_zone_alerts_fire_once_from_new_lifecycle_facts(tmp_path):
 
         stream = native(tmp_path, SimpleNamespace(incident_events=events))
         stream.entry.runtime_data = SimpleNamespace(
-            coordinator=SimpleNamespace(set_state_streamed=Mock()),
+            coordinator=SimpleNamespace(set_state_streamed=Mock(), last_update_success=True),
             notification_preferences=SimpleNamespace(
                 locally_enabled=lambda camera, zone: allow_gate or (camera, zone) != ("gate", "Driveway"),
             ),
@@ -482,3 +482,63 @@ def test_malformed_state_payload_does_not_drop_the_stream(tmp_path):
     stream._accept_state("camera_state", {})  # must not raise
 
     coordinator.set_state_streamed.assert_not_called()
+
+
+def test_replayed_occupancy_uses_remaining_lifetime_for_state_and_refresh(tmp_path):
+    from homeassistant.helpers import event
+
+    stream = native(tmp_path)
+    state = SurvNGMqttState()
+    stream.entry.runtime_data = SimpleNamespace(mqtt=state, coordinator=Mock())
+    snapshot = {"camera_id": "gate", "zones": [{"zone": "Driveway", "classes": ["car"]}],
+                "timestamp": (datetime.now(UTC) - timedelta(seconds=225)).isoformat(), "fail_safe_seconds": 240}
+    with patch.object(event, "async_call_later") as later:
+        stream._accept_occupancy(snapshot, live=False)
+        assert 13 < later.call_args.args[1] <= 15
+        import time
+        assert state.zone_active("gate", "driveway")
+        assert not state.zone_active("gate", "driveway", now=time.monotonic() + 16)
+        stream._accept_occupancy({**snapshot, "zones": []}, live=True)
+        later.return_value.assert_called_once()
+        assert not state.zone_active("gate", "driveway")
+
+
+def test_zone_alert_recovery_only_after_connection_and_without_incident_republication(tmp_path):
+    async def run():
+        alert = zone_alert("recovered")
+        replay = {"incident_id": "41", "state": "complete", "camera_id": "gate",
+                  "schema_version": 3, "zone_alerts": [alert, zone_alert("disabled", notifications_enabled=False),
+                      zone_alert("stale", confirmed_at=(datetime.now(UTC) - timedelta(minutes=3)).isoformat())]}
+        calls = []
+        done = asyncio.Event()
+
+        async def events(cursor):
+            calls.append(cursor)
+            yield "", "incident_notifications_state", {"schema_version": 3, "incidents": []}
+            yield "", "zone_alert_replay", replay
+            if len(calls) == 1:
+                yield "boot:10", "connected", {}
+                raise SurvNGConnectionError("missed history")
+            yield "", "zone_alert_replay", replay
+            yield "boot:700", "connected", {}
+            done.set()
+            await asyncio.Future()
+
+        stream = native(tmp_path, SimpleNamespace(incident_events=events))
+        stream.entry.runtime_data = SimpleNamespace(
+            coordinator=Mock(), notification_preferences=SimpleNamespace(locally_enabled=lambda *_: True))
+        with patch("custom_components.survng.incidents.asyncio.sleep", new=AsyncMock()):
+            stream.start()
+            await asyncio.wait_for(done.wait(), 1)
+            await stream.stop()
+        assert calls == ["", "boot:10"]
+        assert not stream.incidents
+        stream.hass.bus.async_fire.assert_called_once()
+        kind, data = stream.hass.bus.async_fire.call_args.args
+        assert kind == "survng_zone_alert" and data["alert_id"] == "recovered"
+        assert stream.delivery_counts["zone_alerts_fired"] == 1
+        assert stream.delivery_counts["zone_alerts_muted"] == 1
+        assert stream.delivery_counts["zone_alerts_duplicate"] == 2
+        assert stream.delivery_counts["reconnects"] == 1
+
+    asyncio.run(run())

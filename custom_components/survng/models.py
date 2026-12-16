@@ -154,7 +154,7 @@ _COMPACT_OBJECT_KEYS = ("id", "label", "confidence", "certainty")
 _INCIDENT_EVENT_PRIORITY = (
     "incident_id", "camera_id", "server_id", "state", "revision", "delivery",
     "notification_tag", "event_url", "image_url", "title", "summary",
-    "classes", "zones", "people", "objects",
+    "classes", "previous_matches", "zones", "people", "objects",
 )
 
 
@@ -243,6 +243,8 @@ class Incident:
             event_url = f"{base_url.rstrip('/')}{incident_path}"
         return {
             **self.details,
+            "title": next((value.strip() for key in ("title", "ai_title", "camera_name")
+                           if isinstance(value := self.details.get(key), str) and value.strip()), self.camera_id),
             "incident_id": self.incident_id, "camera_id": self.camera_id,
             "state": self.state, "event_ids": list(self.event_ids),
             "representative_event_id": event_id, "classes": list(self.classes),
@@ -275,7 +277,7 @@ class Incident:
             created_at=str(data.get("started_at") or data.get("created_at") or ""),
             trigger_source=str(data.get("trigger_source") or ""),
             details={key: data[key] for key in (
-                "schema_version", "revision", "camera_name", "title", "summary",
+                "schema_version", "revision", "camera_name", "title", "ai_title", "summary",
                 "objects", "identities", "people", "camera_semantics", "started_at",
                 "last_activity_at", "completed_at", "updated_at", "duration_seconds",
                 "event_count", "has_objects", "image_available", "image_revision",

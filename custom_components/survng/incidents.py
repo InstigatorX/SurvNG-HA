@@ -4,13 +4,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from homeassistant.core import callback
 
-from .api import SurvNGAuthError, SurvNGError
+from .api import SurvNGAuthError, SurvNGError, SurvNGStreamEnded
+from .connection import ConnectionHealth
 from .incident_images import IncidentImages
 from .models import Incident, SurvNGPayloadError
 
@@ -23,10 +24,12 @@ ZONE_ALERT_FIELDS = ("alert_id", "camera_id", "zone", "label", "observed_at", "c
 
 
 class NativeIncidents:
-    def __init__(self, hass, entry, client) -> None:
+    def __init__(self, hass, entry, client, *, connection: ConnectionHealth | None = None) -> None:
+        self.connection = connection or ConnectionHealth(entry.entry_id)
         self.hass, self.entry, self.client = hass, entry, client
         self.incidents: OrderedDict[str, Incident] = OrderedDict()
         self.connected = False
+        self.delivery_counts: Counter[str] = Counter()
         self._cursor = ""
         self._initialized = False
         self._listeners = []
@@ -124,14 +127,13 @@ class NativeIncidents:
         runtime = getattr(self.entry, "runtime_data", None)
         if runtime is None or not isinstance(payload, dict):
             return
-        if not runtime.mqtt.note_zone_occupancy(payload, live=live):
+        delay = runtime.mqtt.note_zone_occupancy(payload, live=live)
+        if delay is None:
+            self.delivery_counts["occupancy_ignored"] += 1
             return
+        self.delivery_counts["occupancy_live" if live else "occupancy_replayed"] += 1
         runtime.coordinator.async_update_listeners()
         camera_id = str(payload.get("camera_id") or "")
-        try:
-            delay = float(payload.get("fail_safe_seconds") or 240)
-        except (TypeError, ValueError):
-            delay = 240.0
         from homeassistant.helpers.event import async_call_later
 
         existing = self._occupancy_expiries.pop(camera_id, None)
@@ -175,6 +177,7 @@ class NativeIncidents:
                 continue
             alert_id = alert["alert_id"]
             if alert_id in self._seen_zone_alerts:
+                self.delivery_counts["zone_alerts_duplicate"] += 1
                 self._seen_zone_alerts.move_to_end(alert_id)
                 continue
             enabled = alert.get("notifications_enabled", True)
@@ -185,20 +188,27 @@ class NativeIncidents:
                 confirmed_at = datetime.fromisoformat(alert["confirmed_at"])
             except ValueError:
                 continue
-            if observed_at.tzinfo is None or confirmed_at.tzinfo is None or confirmed_at < cutoff:
+            if observed_at.tzinfo is None or confirmed_at.tzinfo is None:
+                continue
+            if confirmed_at < cutoff:
+                self.delivery_counts["zone_alerts_stale"] += 1
                 continue
             # Baseline and muted alerts count as seen so later revisions cannot deliver them.
             self._seen_zone_alerts[alert_id] = None
             if len(self._seen_zone_alerts) > MAX_RECENT_ZONE_ALERTS:
                 self._seen_zone_alerts.popitem(last=False)
-            if (notify and enabled and preferences is not None
-                    and preferences.locally_enabled(alert["camera_id"], alert["zone"])):
+            if not notify:
+                self.delivery_counts["zone_alerts_baseline"] += 1
+            elif not enabled or preferences is None or not preferences.locally_enabled(alert["camera_id"], alert["zone"]):
+                self.delivery_counts["zone_alerts_muted"] += 1
+            else:
                 self.hass.bus.async_fire(ZONE_ALERT_EVENT, {
                     **{key: alert[key] for key in ZONE_ALERT_FIELDS},
                     "server_id": self.entry.entry_id,
                     "incident_id": incident.incident_id,
                     "event_url": incident.event_data(self.entry.data["url"])["event_url"],
                 })
+                self.delivery_counts["zone_alerts_fired"] += 1
 
     def accept(self, payload: object, *, notify: bool = True, snapshot: bool = False) -> None:
         try:
@@ -212,6 +222,7 @@ class NativeIncidents:
             self._accept_zone_alerts(payload.get("zone_alerts"), incident, notify=notify and not snapshot)
         previous = self.incidents.get(incident.incident_id)
         if previous is not None and previous.revision >= incident.revision:
+            self.delivery_counts["duplicate_or_older"] += 1
             return
         if previous is None and isinstance(payload, dict) and payload.get("state") == "active":
             incident = replace(incident, state="new")
@@ -318,7 +329,6 @@ class NativeIncidents:
 
     async def _run(self) -> None:
         delay = 3
-        reported = False
         while True:
             try:
                 async for cursor, kind, payload in self.client.incident_events(self._cursor):
@@ -330,6 +340,11 @@ class NativeIncidents:
                         self._initialized = True
                     elif kind == "incident_lifecycle":
                         self.accept(payload)
+                    elif kind == "zone_alert_replay":
+                        # A compact recovery fact never replaces the incident or triggers image work.
+                        if self._cursor and isinstance(payload, dict) and payload.get("schema_version") == 3:
+                            incident = Incident.from_payload(payload)
+                            self._accept_zone_alerts(payload.get("zone_alerts"), incident, notify=True)
                     elif kind == "zone_occupancy":
                         self._accept_occupancy(payload, live=self.connected)
                     elif kind in {"cameras_state", "camera_state", "system_state"}:
@@ -338,11 +353,17 @@ class NativeIncidents:
                         if not self._initialized:
                             raise SurvNGPayloadError("SurvNG server needs native incident notification support")
                         self.connected = True
-                        delay, reported = 3, False
+                        delay = 3
+                        resumed = self.connection.recovered("stream")
+                        runtime = getattr(self.entry, "runtime_data", None)
+                        if resumed and runtime is not None and runtime.coordinator.last_update_success is False:
+                            # The stream cannot repair a failed settings poll. Do not wait
+                            # for the slower streamed polling interval to restore availability.
+                            self.hass.async_create_task(runtime.coordinator.async_request_refresh())
                     # Advance only after processing, including unrelated events.
                     if cursor:
                         self._cursor = cursor
-                raise SurvNGError("SurvNG event stream ended")
+                raise SurvNGStreamEnded("SurvNG event stream ended")
             except asyncio.CancelledError:
                 raise
             except SurvNGAuthError:
@@ -350,11 +371,10 @@ class NativeIncidents:
                 self._stream_state_lost()
                 self.entry.async_start_reauth(self.hass)
                 return
-            except (SurvNGError, SurvNGPayloadError, OSError, TimeoutError):
+            except (SurvNGError, SurvNGPayloadError, OSError) as error:
                 self.connected = False
+                self.connection.failed("stream", error)
                 self._stream_state_lost()
-                if not reported:
-                    LOGGER.warning("Native incident stream unavailable; reconnecting", exc_info=True)
-                    reported = True
+                self.delivery_counts["reconnects"] += 1
                 await asyncio.sleep(delay)
                 delay = min(60, delay * 2)

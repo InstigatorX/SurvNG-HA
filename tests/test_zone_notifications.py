@@ -1,5 +1,6 @@
 """Zone mute persistence, switch discovery, and notification delivery gates."""
 import asyncio
+from collections import Counter
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -98,7 +99,7 @@ def test_disabled_zone_suppresses_bus_but_preserves_entity_and_rechecks_image(tm
     async def run():
         hass = HomeAssistant(str(tmp_path))
         preferences = ZoneNotificationPreferences(hass, "server")
-        native = SimpleNamespace(incidents={}, subscribe=Mock(return_value=lambda: None))
+        native = SimpleNamespace(incidents={}, delivery_counts=Counter(), subscribe=Mock(return_value=lambda: None))
         entry = SimpleNamespace(
             runtime_data=SimpleNamespace(coordinator=coordinator(), incidents=native,
                                          notification_preferences=preferences),

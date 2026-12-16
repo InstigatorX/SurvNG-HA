@@ -12,7 +12,7 @@ streams, controls, activity state and incident automations.
   `https://SERVER:8088/survng` for direct access).
 - A SurvNG API token with `read` and `camera:control` scopes. Create it in
   **SurvNG → Admin → General → API** and copy the secret when shown.
-- SurvNG with native incident notification schema 2 support (update both server
+- SurvNG with native incident notification schema 3 support (update both server
   and integration together). MQTT is optional for motion/object activity overlays;
   incident notifications do not require MQTT.
 - A configured Home Assistant local media directory for notification attachments.
@@ -72,7 +72,7 @@ state in its local database directory, allowing a recovery snapshot after server
 restart or replay-history expiry. Revisions suppress duplicate delivery. The
 first connection after HA setup/reload populates event entities without sending
 historical notifications; later reconnects deliver changed/missed incidents.
-Recovery history retains active incidents and the latest 256 completed groups.
+SurvNG v3 selects the 200 most recent incidents before applying notification filters.
 Incidents outside that retained window cannot be recovered by this stream.
 
 The event entity's “What happened” value identifies the lifecycle stage; its
@@ -140,7 +140,22 @@ config entry when multiple servers have the same camera name. SurvNG records
 the first qualifying alert for each zone and class in a camera episode. Home
 Assistant deduplicates recent alerts by ID. Resumed stream delivery can include
 alerts confirmed within the last two minutes. Startup and recovery snapshots
-establish the baseline silently.
+establish the incident baseline silently.
+
+Use the **Zone** binary sensor for current presence. It can stay on across
+several detections, so a second object may produce no state change. Use
+`survng_zone_alert` for a confirmed detection. The native stream supplies
+both without MQTT. The separate per-camera Motion and Object activity sensors
+use MQTT.
+
+With a server supporting zone recovery, a full snapshot restores fresh occupancy
+for the remaining fail-safe interval. If the ordinary replay buffer rolls over
+during a disconnect, the same server process can also send missed zone alerts
+from the last two minutes. Starting HA or restarting the server does not replay
+old alerts. Download integration diagnostics and check
+`native_incidents.delivery_counts` for occupancy updates, reconnects, muted
+or duplicate alerts and HA bus events since the integration loaded. A bus event
+does not confirm that a phone received a notification.
 
 ## Node-RED notifications
 
@@ -172,7 +187,9 @@ Motion filtering uses detection evidence (`has_objects` / `classes`), not the
 trigger source: motion can initiate an incident that later detects a person.
 Each update is evaluated independently, so excluding an initial motion-only
 event still allows a later object detection and its image through. Apply the
-same Function node to lifecycle and image deliveries.
+same Function node to lifecycle and image deliveries. The Function requests
+sound on the first matching lifecycle delivery and remembers up to 512 tags
+in node context. Clearing that context can cause a later update to sound again.
 The object allowlist applies to incidents with detected objects. Motion-only
 incidents are controlled separately by `motionFilter`; for people and cars only,
 use `motionFilter = "exclude"` and `objectTypes = ["person", "car"]`.
@@ -198,7 +215,13 @@ Copy `blueprints/automation/survng/incident_notifications.yaml` into the matchin
 Home Assistant blueprints directory, reload automations, and create an automation
 from **SurvNG incident notifications**. Select your `notify.mobile_app_*` action;
 optionally filter cameras, classes, and stages. The blueprint replaces one
-notification per incident and requests quiet image/lifecycle updates.
+notification per incident. It requests sound on the first lifecycle event
+matching the selected cameras, classes and stages, even if that event is an
+update or completion. Keep all stages selected to catch late detections.
+The integration supplies `previous_matches` grouped by camera and stage for
+up to 512 recent incidents. Startup history, image updates and subsequent
+matches stay quiet. To upgrade existing automations, replace the blueprint
+and reload automations. Update any copied Node-RED Function code separately.
 
 HA must be reachable by the Companion app for attachments to load away from home.
 The default click target is the configured SurvNG incident URL; use the blueprint's
@@ -208,6 +231,24 @@ The attachment and replacement behavior follows the Companion app's
 [attachment](https://companion.home-assistant.io/docs/notifications/notification-attachments/)
 and [notification](https://companion.home-assistant.io/docs/notifications/notifications-basic/)
 contracts. Actual phone delivery still needs acceptance testing on your devices.
+
+## Connection diagnostics
+
+After setup, the integration records connection outages separately for each
+SurvNG server. Overlapping transport failures from polling and the incident
+stream that start within 30 seconds share one warning and outage number.
+Authentication uses Home Assistant's reauthentication flow.
+
+Download the integration diagnostics and look under `connection` for active
+outages and the last 32 recoveries since the entry loaded. Each record includes
+UTC timestamps, elapsed seconds, pending sources, attempt counts and the first
+and latest failure categories. Duration measures the time from HA observing
+the first failure until every affected source succeeds, including retry delays.
+The records exclude URLs, tokens and exception text.
+
+To include successful reconnections in the Home Assistant log during a soak
+test, set `custom_components.survng.connection` to `info` under `logger.logs`.
+A stream reconnect requests a prompt refresh if polling is still unavailable.
 
 ## Troubleshooting
 

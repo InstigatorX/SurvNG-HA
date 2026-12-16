@@ -40,6 +40,7 @@ def coordinator(client=None) -> SurvNGCoordinator:
     item._polled_interval = timedelta(seconds=30)
     item.update_interval = item._polled_interval
     item.state_streamed = False
+    item.connection = Mock()
     item.async_update_listeners = Mock()
     item.async_request_refresh = AsyncMock()
     item.data = SurvNGData(

@@ -15,13 +15,28 @@ from datetime import timedelta
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import SurvNGApiClient, SurvNGAuthError, SurvNGError
+from .connection import ConnectionHealth, failure_reason
 from .const import CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL, DOMAIN, STREAMED_SCAN_INTERVAL
 from .models import CameraStatus, ServerStatus, SurvNGData, SurvNGPayloadError
 
 LOGGER = logging.getLogger(__name__)
+
+
+class _ReportedFailure(UpdateFailed):
+    """HA must still mark entities unavailable and schedule normal retries."""
+
+
+class _CoordinatorLogger(logging.LoggerAdapter):
+    def error(self, msg, *args, **kwargs):
+        # Only this entry's explicitly reported outage is already logged.
+        if args and isinstance(args[-1], _ReportedFailure):
+            self.debug(msg, *args, **kwargs)
+        else:
+            super().error(msg, *args, **kwargs)
 
 
 def _camera_view(camera: CameraStatus) -> tuple:
@@ -45,9 +60,9 @@ class SurvNGCoordinator(DataUpdateCoordinator[SurvNGData]):
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, client: SurvNGApiClient) -> None:
         polled = timedelta(seconds=entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL))
         super().__init__(
-            hass, logger=LOGGER, name=DOMAIN, update_interval=polled,
+            hass, logger=_CoordinatorLogger(LOGGER, {}), name=DOMAIN, update_interval=polled, config_entry=entry,
         )
-        self.config_entry = entry
+        self.connection = ConnectionHealth(entry.entry_id)
         self.client = client
         self._polled_interval = polled
         self.state_streamed = False
@@ -108,6 +123,13 @@ class SurvNGCoordinator(DataUpdateCoordinator[SurvNGData]):
 
     # ---------------------------------------------------------- polling
     async def _async_update_data(self) -> SurvNGData:
+        self.connection.poll_in_progress = True
+        try:
+            return await self._poll()
+        finally:
+            self.connection.poll_in_progress = False
+
+    async def _poll(self) -> SurvNGData:
         streamed = self.state_streamed and self.data is not None
         try:
             if streamed:
@@ -117,25 +139,32 @@ class SurvNGCoordinator(DataUpdateCoordinator[SurvNGData]):
             zone_notifications, incident_notifications_enabled = await self.client.notification_settings()
             zones = {camera: tuple(settings) for camera, settings in zone_notifications.items()}
             recent_incidents = await self.client.recent_incidents()
-        except SurvNGAuthError:
-            self.config_entry.async_start_reauth(self.hass)
-            raise
-        except SurvNGError as error:
-            raise UpdateFailed(str(error)) from error
+        except SurvNGAuthError as error:
+            raise ConfigEntryAuthFailed("SurvNG rejected the API token or its scopes") from error
+        except (SurvNGError, SurvNGPayloadError, OSError) as error:
+            if self.data is None:
+                # HA owns setup retries and their logging.
+                raise UpdateFailed(failure_reason(error)) from error
+            reason = self.connection.failed("poll", error)
+            if not streamed and self.state_streamed and self.last_update_success:
+                # The stream resumed while this fallback request was in flight.
+                # HA will otherwise retry at the slower settings interval.
+                self.hass.async_create_task(self.async_request_refresh())
+            raise _ReportedFailure(reason) from error
         camera_map = {camera.id: camera for camera in cameras}
         if streamed:
             server = self.data.server
         else:
             try:
                 server = await self.client.server_status()
-            except SurvNGAuthError:
-                self.config_entry.async_start_reauth(self.hass)
-                raise
+            except SurvNGAuthError as error:
+                raise ConfigEntryAuthFailed("SurvNG rejected the API token or its scopes") from error
             except SurvNGError:
                 LOGGER.warning(
                     "SurvNG server metrics are unavailable; retaining camera entities"
                 )
                 server = ServerStatus.unavailable(camera_map)
+        self.connection.recovered("poll")
         return SurvNGData(
             server=server,
             cameras=camera_map,

@@ -44,6 +44,7 @@ jobs:
               __import__(module)
           PY
       - run: pytest -q
+      - run: node --test tests/test_node_red_notification.js
       - run: python -m json.tool custom_components/survng/manifest.json >/dev/null
       - run: python -m json.tool custom_components/survng/strings.json >/dev/null
       - run: python -m json.tool custom_components/survng/translations/en.json >/dev/null

@@ -67,7 +67,17 @@ actions:
       incident: "{{ trigger.event.data }}"
       destination: "{{ open_override or trigger.event.data.event_url }}"
       notification_data: >-
-        {% set initial = incident.state == 'new' and incident.delivery == 'lifecycle' %}
+        {% set cameras = (selected_cameras | default('')).split(',') | map('trim') | reject('equalto', '') | list %}
+        {% set classes = (selected_classes | default('')).split(',') | map('trim') | reject('equalto', '') | list %}
+        {% set seen = namespace(match=false) %}
+        {% for prior in incident.get('previous_matches', []) %}
+          {% if prior.state in selected_states and (not cameras or prior.camera_id in cameras)
+                and (not classes or prior.classes | select('in', classes) | list | length > 0) %}
+            {% set seen.match = true %}
+          {% endif %}
+        {% endfor %}
+        {% set initial = incident.delivery == 'lifecycle' and not seen.match
+                         and ('previous_matches' in incident or incident.state == 'new') %}
         {% set result = dict(tag=incident.notification_tag,
                              alert_once=true, url=destination, clickAction=destination,
                              push=dict(sound='default' if initial else 'none'),
@@ -75,6 +85,6 @@ actions:
         {{ dict(result, image=incident.image_url) if incident.get('image_url') else result }}
   - action: !input notify_action
     data:
-      title: "{{ incident.title }}"
+      title: "{{ incident.get('title') or incident.get('camera_name') or incident.camera_id }}"
       message: "{{ incident.summary }}{{ ' Incident complete.' if incident.state == 'complete' else '' }}"
       data: "{{ notification_data }}"

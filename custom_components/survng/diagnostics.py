@@ -19,6 +19,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
             "cameras_online": data.server.cameras_online,
             "cameras_recording": data.server.cameras_recording,
         },
+        "connection": runtime.coordinator.connection.diagnostics(),
         "native_incidents": {
             "connected": runtime.incidents.connected,
             # True while camera/server state streams and polling only refreshes settings.
@@ -26,6 +27,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
             "poll_interval_seconds": runtime.coordinator.update_interval.total_seconds()
             if runtime.coordinator.update_interval else None,
             "cached_incidents": len(runtime.incidents.incidents),
+            "delivery_counts": dict(runtime.incidents.delivery_counts),
             "images": runtime.incidents.image_diagnostics(),
         },
         "cameras": [{
