@@ -6,7 +6,6 @@ streams, controls, activity state and incident automations.
 ## Prerequisites
 
 - Home Assistant 2025.12 or newer.
-- SurvNG from the current `v1.2` or `v1.3-gstreamer` branch.
 - A reachable SurvNG URL including its base path. Use the HTTPS endpoint when
   TLS is enabled, for example `https://survng.example.com/survng` (or
   `https://SERVER:8088/survng` for direct access).
@@ -79,6 +78,30 @@ The event entity's “What happened” value identifies the lifecycle stage; its
 `summary` attribute describes the detections. For notification automations, use
 `survng_incident` rather than entity state changes, which also reflect baseline
 reconciliation.
+
+## Doorbell presses
+
+On SurvNG v3.1 servers with native doorbell support, open **Admin → Cameras**,
+select the camera, enable ONVIF and tick **This camera is a doorbell**. Its
+Home Assistant device gains a **Doorbell** event entity. Leave MQTT discovery
+off. Older servers continue to deliver incidents without a doorbell entity.
+
+For a chime automation, use this Home Assistant trigger with your camera ID.
+
+```yaml
+triggers:
+  - trigger: event
+    event_type: survng_doorbell
+    event_data:
+      camera_id: front-door
+      event_type: press
+```
+
+Each live press fires once, including presses during the incident cooldown
+or while incident notifications are muted. The event also includes `server_id`,
+`pressed_at`, `received_at`, `source_topic` and `incident_check_queued`. Filter
+by `server_id` as well if several servers share a camera ID. Reconnecting
+skips missed presses so old events cannot ring the chime.
 
 ## Server notification settings
 

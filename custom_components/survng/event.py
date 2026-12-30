@@ -1,11 +1,11 @@
-"""SurvNG incident event entities and automation events."""
+"""SurvNG incident and doorbell event entities and automation events."""
 
 from __future__ import annotations
 
 from collections import OrderedDict
 from typing import ClassVar
 
-from homeassistant.components.event import EventEntity
+from homeassistant.components.event import EventDeviceClass, EventEntity
 
 from . import SurvNGConfigEntry
 from .entity import SurvNGEntity
@@ -75,6 +75,41 @@ async def async_setup_entry(hass, entry: SurvNGConfigEntry, async_add_entities) 
         publish_incident(incident, False)
     entry.async_on_unload(unsubscribe_entities)
     entry.async_on_unload(unsubscribe_incidents)
+    _setup_doorbells(hass, entry, async_add_entities)
+
+
+def _setup_doorbells(hass, entry: SurvNGConfigEntry, async_add_entities) -> None:
+    coordinator = entry.runtime_data.coordinator
+    native = entry.runtime_data.incidents
+    doorbells: dict[str, SurvNGDoorbellEvent] = {}
+
+    def doorbell_factory(camera_id: str):
+        if not coordinator.data.cameras[camera_id].doorbell_enabled:
+            return []
+        doorbells[camera_id] = SurvNGDoorbellEvent(coordinator, camera_id)
+        return [doorbells[camera_id]]
+
+    def publish_doorbell(payload: object) -> None:
+        if not isinstance(payload, dict) or payload.get("event_type") != "press":
+            return
+        camera_id = payload.get("camera_id")
+        entity = doorbells.get(camera_id) if isinstance(camera_id, str) else None
+        if entity is None or entity.camera is None or not entity.camera.doorbell_enabled:
+            return
+        # Only expose the press contract. Never copy arbitrary ONVIF data.
+        data = {"server_id": entry.entry_id, "camera_id": camera_id, "event_type": "press"}
+        for key, limit in (("pressed_at", 64), ("received_at", 64), ("source_topic", 1024)):
+            value = payload.get(key)
+            if isinstance(value, str):
+                data[key] = value[:limit]
+        if isinstance(queued := payload.get("incident_check_queued"), bool):
+            data["incident_check_queued"] = queued
+        entity.emit(data)
+        hass.bus.async_fire("survng_doorbell", data)
+        native.delivery_counts["doorbell_presses"] += 1
+
+    entry.async_on_unload(setup_dynamic_camera_entities(coordinator, async_add_entities, doorbell_factory))
+    entry.async_on_unload(native.subscribe_doorbell(publish_doorbell))
 
 
 class SurvNGIncidentEvent(SurvNGEntity, EventEntity):
@@ -90,5 +125,25 @@ class SurvNGIncidentEvent(SurvNGEntity, EventEntity):
         # Home Assistant applies a 16 KiB limit to entity state attributes.
         self._trigger_event(event_type, entity_event_attributes(payload))
         # Initial reconciliation can run before async_add_entities registers us.
+        if self.hass is not None and self.entity_id is not None:
+            self.async_write_ha_state()
+
+
+class SurvNGDoorbellEvent(SurvNGEntity, EventEntity):
+    _attr_name = "Doorbell"
+    _attr_translation_key = "doorbell"
+    _attr_device_class = EventDeviceClass.DOORBELL
+    _attr_event_types: ClassVar[list[str]] = ["press"]
+
+    def __init__(self, coordinator, camera_id: str) -> None:
+        super().__init__(coordinator, camera_id)
+        self._attr_unique_id = f"{coordinator.config_entry.entry_id}_{camera_id}_doorbell"
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.camera.doorbell_enabled
+
+    def emit(self, payload: dict) -> None:
+        self._trigger_event("press", payload)
         if self.hass is not None and self.entity_id is not None:
             self.async_write_ha_state()

@@ -44,7 +44,7 @@ def _camera_view(camera: CameraStatus) -> tuple:
     return (
         camera.name, camera.running, camera.connected, camera.frame_fresh,
         camera.detection_enabled, camera.recording, camera.onvif_connected,
-        camera.last_motion_at, camera.incident_notifications_enabled, camera.recording_enabled,
+        camera.last_motion_at, camera.incident_notifications_enabled, camera.recording_enabled, camera.doorbell_enabled,
     )
 
 
@@ -132,9 +132,7 @@ class SurvNGCoordinator(DataUpdateCoordinator[SurvNGData]):
     async def _poll(self) -> SurvNGData:
         streamed = self.state_streamed and self.data is not None
         try:
-            if streamed:
-                cameras = list(self.data.cameras.values())
-            else:
+            if not streamed:
                 cameras = await self.client.cameras()
             zone_notifications, incident_notifications_enabled = await self.client.notification_settings()
             zones = {camera: tuple(settings) for camera, settings in zone_notifications.items()}
@@ -151,10 +149,8 @@ class SurvNGCoordinator(DataUpdateCoordinator[SurvNGData]):
                 # HA will otherwise retry at the slower settings interval.
                 self.hass.async_create_task(self.async_request_refresh())
             raise _ReportedFailure(reason) from error
-        camera_map = {camera.id: camera for camera in cameras}
-        if streamed:
-            server = self.data.server
-        else:
+        if not streamed:
+            camera_map = {camera.id: camera for camera in cameras}
             try:
                 server = await self.client.server_status()
             except SurvNGAuthError as error:
@@ -164,6 +160,11 @@ class SurvNGCoordinator(DataUpdateCoordinator[SurvNGData]):
                     "SurvNG server metrics are unavailable; retaining camera entities"
                 )
                 server = ServerStatus.unavailable(camera_map)
+        # A capability change or a reconnect may have arrived during any
+        # HTTP request above. Read the latest streamed values after the awaits.
+        if streamed or self.state_streamed:
+            camera_map = self.data.cameras
+            server = self.data.server
         self.connection.recovered("poll")
         return SurvNGData(
             server=server,

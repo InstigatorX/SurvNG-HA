@@ -15,7 +15,8 @@ from custom_components.survng.mqtt import SurvNGMqttState
 
 @pytest.mark.parametrize("detail", ["normal", "large_observation", "large_metadata"])
 def test_native_incidents_publish_rich_events_and_suppress_baseline(detail) -> None:
-    native = SimpleNamespace(incidents={}, delivery_counts=Counter(), subscribe=Mock(return_value=lambda: None))
+    native = SimpleNamespace(incidents={}, delivery_counts=Counter(), subscribe=Mock(return_value=lambda: None),
+                             subscribe_doorbell=Mock(return_value=lambda: None))
     coordinator = SimpleNamespace()
     entry = SimpleNamespace(
         runtime_data=SimpleNamespace(coordinator=coordinator, incidents=native,

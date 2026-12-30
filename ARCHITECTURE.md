@@ -14,7 +14,7 @@ default; Home Assistant must trust the issuing CA.
 | Camera inventory and runtime state | `GET /api/cameras` | Returns one runtime-status object per stable camera ID. Includes display name, running/connected/fresh-frame state, detection state, recording state, capture health, stream dimensions, ONVIF state, and motion/tracking diagnostics. |
 | Server health | `GET /api/system/status` | Returns process instance ID, CPU and application memory, storage, detector, aggregate camera counts, MQTT, go2rtc, and camera-startup status. |
 | Integration authentication | `Authorization: Bearer <token>` | Native scoped long-lived tokens. `read` covers inventory, status, snapshots, streams and events; `camera:control` covers power, recording and detection changes; `admin` includes every scope but is not needed by this integration. |
-| Native incident stream | `GET /api/events/stream?incidents_only=1&state=1` | Authenticated SSE with a lifecycle baseline, replay cursor, and schema 2 `incident_lifecycle` revisions. The application owns settlement and recovery independently of MQTT. With `state=1`, it also sends a `cameras_state` snapshot and a light `system_state` summary before `connected`, replayable per-camera `camera_state` changes, and a fresh `system_state` every 30 seconds. Servers without it ignore the parameter. |
+| Native incident stream | `GET /api/events/stream?incidents_only=1&state=1&doorbells=1` | Authenticated SSE with a lifecycle baseline, replay cursor, and a schema 3 incident snapshot followed by `incident_lifecycle` revisions. The application owns settlement and recovery independently of MQTT. With `state=1`, it also sends a `cameras_state` snapshot and a light `system_state` summary before `connected`, replayable per-camera `camera_state` changes, and a fresh `system_state` every 30 seconds. Servers without it ignore the parameter. |
 | Clean current image | `GET /api/cameras/{camera_id}/snapshot.jpg?source=live|main` | Returns a clean JPEG with `Cache-Control: no-store`; `404` for an unknown camera and `503` for a powered-off camera or unavailable frame. |
 | Stream metadata | `GET /api/cameras/{camera_id}/live-info?source=live|main` | Returns go2rtc availability, stream name, codec list, delivery and transcoding state. It currently also returns an internal go2rtc host. |
 | Stable stream source | `GET /api/cameras/{camera_id}/stream-source?source=live|main` | Returns a versioned, credential-safe, FFmpeg-readable go2rtc RTSP descriptor. The integration consumes the returned URL but never exposes it as entity state or diagnostics. |
@@ -156,6 +156,13 @@ Snapshot failure does not make an otherwise healthy camera device disappear,
 and stream failure does not prevent still images.
 
 ## Events and incidents
+
+Camera status advertises `doorbell_enabled` when ONVIF and the doorbell setting
+are both enabled. Only those cameras receive a Doorbell event entity. Disabling
+the setting makes the existing entity unavailable until it is enabled again.
+The stream option `doorbells=1` requests live `doorbell` events. Only presses
+after `connected` update the entity and fire `survng_doorbell`. This path is
+independent of incident filters, recovery and MQTT.
 
 Subscribe directly to SurvNG's authenticated SSE incident lifecycle. Emit both
 an event entity for the latest camera transition and `survng_incident` bus events

@@ -17,7 +17,9 @@ from custom_components.survng.switch import SurvNGZoneNotificationSwitch
 
 def coordinator():
     return SimpleNamespace(
-        data=SimpleNamespace(cameras={"gate": SimpleNamespace(name="Gate")}, zones={"gate": ("Porch",)}),
+        data=SimpleNamespace(
+            cameras={"gate": SimpleNamespace(name="Gate", doorbell_enabled=False)}, zones={"gate": ("Porch",)},
+        ),
         config_entry=SimpleNamespace(entry_id="server", unique_id="server"),
         async_add_listener=Mock(return_value=lambda: None), client=Mock(),
     )
@@ -99,7 +101,8 @@ def test_disabled_zone_suppresses_bus_but_preserves_entity_and_rechecks_image(tm
     async def run():
         hass = HomeAssistant(str(tmp_path))
         preferences = ZoneNotificationPreferences(hass, "server")
-        native = SimpleNamespace(incidents={}, delivery_counts=Counter(), subscribe=Mock(return_value=lambda: None))
+        native = SimpleNamespace(incidents={}, delivery_counts=Counter(), subscribe=Mock(return_value=lambda: None),
+                                 subscribe_doorbell=Mock(return_value=lambda: None))
         entry = SimpleNamespace(
             runtime_data=SimpleNamespace(coordinator=coordinator(), incidents=native,
                                          notification_preferences=preferences),
