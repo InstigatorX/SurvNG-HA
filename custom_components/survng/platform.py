@@ -13,9 +13,10 @@ def setup_dynamic_camera_entities(coordinator, async_add_entities, factory: Call
     def reconcile() -> None:
         additions = []
         for camera_id in coordinator.data.cameras:
-            if camera_id not in known:
+            # Optional capabilities can be enabled after initial discovery.
+            if camera_id not in known and (entities := factory(camera_id)):
                 known.add(camera_id)
-                additions.extend(factory(camera_id))
+                additions.extend(entities)
         if additions:
             async_add_entities(additions)
 

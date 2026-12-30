@@ -177,7 +177,7 @@ class SurvNGApiClient:
             "GET", "/api/events/stream",
             # state=1: camera and server state ride the same stream. Servers
             # without it ignore the parameter, and polling stays in charge.
-            params={"incidents_only": "1", "state": "1", "last_event_id": cursor},
+            params={"incidents_only": "1", "state": "1", "doorbells": "1", "last_event_id": cursor},
             timeout=ClientTimeout(total=None, connect=5, sock_read=45),
         )
         try:

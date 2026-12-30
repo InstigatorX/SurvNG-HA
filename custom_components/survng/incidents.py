@@ -33,6 +33,7 @@ class NativeIncidents:
         self._cursor = ""
         self._initialized = False
         self._listeners = []
+        self._doorbell_listeners = []
         self._task = None
         self._cleanup_task = None
         self._image_tasks: dict[str, asyncio.Task] = {}
@@ -74,6 +75,10 @@ class NativeIncidents:
     def subscribe(self, listener):
         self._listeners.append(listener)
         return lambda: self._listeners.remove(listener)
+
+    def subscribe_doorbell(self, listener):
+        self._doorbell_listeners.append(listener)
+        return lambda: self._doorbell_listeners.remove(listener)
 
     async def _cleanup_images(self) -> None:
         failed = False
@@ -345,6 +350,10 @@ class NativeIncidents:
                         if self._cursor and isinstance(payload, dict) and payload.get("schema_version") == 3:
                             incident = Incident.from_payload(payload)
                             self._accept_zone_alerts(payload.get("zone_alerts"), incident, notify=True)
+                    elif kind == "doorbell" and self.connected:
+                        # Never ring a chime for history preceding connected.
+                        for listener in tuple(self._doorbell_listeners):
+                            listener(payload)
                     elif kind == "zone_occupancy":
                         self._accept_occupancy(payload, live=self.connected)
                     elif kind in {"cameras_state", "camera_state", "system_state"}:

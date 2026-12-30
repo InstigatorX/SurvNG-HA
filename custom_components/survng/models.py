@@ -88,6 +88,10 @@ class CameraStatus:
     raw: Mapping[str, Any] = field(repr=False)
 
     @property
+    def doorbell_enabled(self) -> bool:
+        return self.raw.get("doorbell_enabled") is True
+
+    @property
     def incident_notifications_enabled(self) -> bool:
         return self.raw.get("incident_notifications_enabled", True) is not False
 

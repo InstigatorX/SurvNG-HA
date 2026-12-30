@@ -64,6 +64,13 @@ def test_streamed_camera_change_updates_entities_only_for_displayed_fields():
     assert item.data.zones == {"gate": ("Driveway",)}  # settings untouched
 
 
+def test_doorbell_capability_change_alone_updates_entities():
+    item = coordinator()
+    item.apply_camera(camera(doorbell_enabled=True))
+    item.async_update_listeners.assert_called_once()
+    assert item.data.cameras["gate"].doorbell_enabled
+
+
 def test_camera_snapshot_replaces_inventory_and_skips_malformed_items():
     item = coordinator()
 
@@ -107,3 +114,22 @@ def test_streamed_poll_refreshes_only_settings_and_incidents():
     assert data.incident_notifications_enabled is False
     assert list(data.cameras) == ["gate"]  # kept from the stream, not refetched
     assert data.server == item.data.server
+
+
+@pytest.mark.parametrize("already_streaming", [True, False])
+def test_poll_preserves_doorbell_change_received_while_awaiting_settings(already_streaming):
+    async def settings():
+        item.apply_camera(camera(doorbell_enabled=True))
+        item.set_state_streamed(True)
+        return {}, True
+
+    client = SimpleNamespace(
+        cameras=AsyncMock(return_value=[CameraStatus.from_payload(camera())]),
+        notification_settings=settings, recent_incidents=AsyncMock(return_value=()),
+        server_status=AsyncMock(return_value=ServerStatus.from_payload(system())),
+    )
+    item = coordinator(client)
+    item.set_state_streamed(already_streaming)
+    data = asyncio.run(item._async_update_data())
+
+    assert data.cameras["gate"].doorbell_enabled
